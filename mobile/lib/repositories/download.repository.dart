@@ -7,6 +7,8 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/models/download/livephotos_medatada.model.dart';
+import 'package:immich_mobile/platform/tailnet_api.g.dart';
+import 'package:immich_mobile/providers/tailnet.provider.dart' show applyTailnetProxyToDownloader;
 import 'package:immich_mobile/services/api.service.dart';
 import 'package:immich_mobile/utils/image_url_builder.dart';
 
@@ -128,6 +130,7 @@ class DownloadRepository {
     if (taskIndex == 0) {
       return Future.value(const []);
     }
+    await applyTailnetProxyToDownloader(TailnetApi());
     return _downloader.enqueueAll(tasks.slice(0, taskIndex));
   }
 }

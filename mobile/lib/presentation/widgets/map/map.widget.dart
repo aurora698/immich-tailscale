@@ -13,8 +13,10 @@ import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/widgets/bottom_sheet/base_bottom_sheet.widget.dart';
 import 'package:immich_mobile/presentation/widgets/bottom_sheet/map_bottom_sheet.widget.dart';
+import 'package:immich_mobile/domain/models/map.model.dart' as map_model;
 import 'package:immich_mobile/presentation/widgets/map/map.state.dart';
 import 'package:immich_mobile/presentation/widgets/map/map_utils.dart';
+import 'package:immich_mobile/providers/infrastructure/map.provider.dart';
 import 'package:immich_mobile/providers/routes.provider.dart';
 import 'package:immich_mobile/utils/async_mutex.dart';
 import 'package:immich_mobile/utils/debounce.dart';
@@ -57,6 +59,10 @@ class _MapViewState extends ConsumerState<MapView> {
   final GlobalKey _bottomSheetKey = GlobalKey();
   StreamSubscription? _eventSubscription;
   MapAttribution? _attribution;
+  bool _hasAutoCentered = false;
+
+  static const _defaultXianLocation = LatLng(34.3416, 108.9398);
+  static const _defaultMapZoom = 10.0;
 
   @override
   void initState() {
@@ -116,6 +122,11 @@ class _MapViewState extends ConsumerState<MapView> {
       );
     }
 
+    if (widget.initialLocation == null && !_hasAutoCentered) {
+      _hasAutoCentered = true;
+      await _centerOnDensestPhotos(controller);
+    }
+
     _debouncer.run(() => setBounds(forceReload: true));
     controller.addListener(onMapMoved);
 
@@ -123,6 +134,54 @@ class _MapViewState extends ConsumerState<MapView> {
     if (mounted) {
       setState(() => _attribution = attribution);
     }
+  }
+
+  Future<void> _centerOnDensestPhotos(MapLibreMapController controller) async {
+    try {
+      final markers = await ref.read(mapServiceProvider).getMarkers(null);
+      final target = _findDensestLocation(markers) ?? _defaultXianLocation;
+      if (!mounted) {
+        return;
+      }
+      await controller.moveCamera(CameraUpdate.newLatLngZoom(target, _defaultMapZoom));
+    } catch (_) {
+      // Keep the default fallback location if querying markers fails.
+    }
+  }
+
+  LatLng? _findDensestLocation(List<map_model.Marker> markers) {
+    if (markers.isEmpty) {
+      return null;
+    }
+
+    final buckets = <String, List<LatLng>>{};
+    for (final marker in markers) {
+      final lat = marker.location.latitude;
+      final lng = marker.location.longitude;
+      if (lat == 0 && lng == 0) {
+        continue;
+      }
+      final key = '${lat.round()},${lng.round()}';
+      (buckets[key] ??= []).add(marker.location);
+    }
+    if (buckets.isEmpty) {
+      return null;
+    }
+
+    List<LatLng> bestBucket = const [];
+    for (final bucket in buckets.values) {
+      if (bucket.length > bestBucket.length) {
+        bestBucket = bucket;
+      }
+    }
+
+    double sumLat = 0;
+    double sumLng = 0;
+    for (final point in bestBucket) {
+      sumLat += point.latitude;
+      sumLng += point.longitude;
+    }
+    return LatLng(sumLat / bestBucket.length, sumLng / bestBucket.length);
   }
 
   void onMapMoved() {
@@ -226,7 +285,7 @@ class _Map extends StatelessWidget {
       mapBuilder: (style) => style.widgetWhen(
         onData: (style) => MapLibreMap(
           initialCameraPosition: initialLocation == null
-              ? const CameraPosition(target: LatLng(0, 0), zoom: 0)
+              ? const CameraPosition(target: _MapViewState._defaultXianLocation, zoom: _MapViewState._defaultMapZoom)
               : CameraPosition(target: initialLocation, zoom: MapUtils.mapZoomToAssetLevel),
           compassEnabled: false,
           rotateGesturesEnabled: false,

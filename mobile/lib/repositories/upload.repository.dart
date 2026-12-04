@@ -9,6 +9,8 @@ import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/repositories/network.repository.dart';
+import 'package:immich_mobile/platform/tailnet_api.g.dart';
+import 'package:immich_mobile/providers/tailnet.provider.dart' show applyTailnetProxyToDownloader;
 import 'package:logging/logging.dart';
 
 final uploadRepositoryProvider = Provider((ref) => UploadRepository());
@@ -36,7 +38,8 @@ class UploadRepository {
     );
   }
 
-  Future<List<bool>> enqueueBackgroundAll(List<UploadTask> tasks) {
+  Future<List<bool>> enqueueBackgroundAll(List<UploadTask> tasks) async {
+    await applyTailnetProxyToDownloader(TailnetApi());
     return FileDownloader().enqueueAll(tasks);
   }
 

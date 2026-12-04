@@ -133,7 +133,10 @@ object HttpClientManager {
           // Proxy authentication for stack that cannot be configured directly:
           // background_downloader's tasks use HttpURLConnection and answer a 407
           // through this JVM-wide default authenticator.
-          if (requestorType == Authenticator.RequestorType.PROXY && requestingHost == "127.0.0.1") {
+          if (requestorType == Authenticator.RequestorType.PROXY &&
+              (requestingHost == "127.0.0.1" ||
+                  requestingHost == "localhost" ||
+                  requestingSite?.isLoopbackAddress == true)) {
             val proxy = TailnetManager.proxy ?: return null
             return PasswordAuthentication(PROXY_USER, proxy.token.toCharArray())
           }

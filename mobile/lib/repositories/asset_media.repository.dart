@@ -12,8 +12,10 @@ import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/infrastructure/repositories/storage.repository.dart';
 import 'package:immich_mobile/platform/native_sync_api.g.dart';
+import 'package:immich_mobile/platform/tailnet_api.g.dart';
 import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/storage.provider.dart';
+import 'package:immich_mobile/providers/tailnet.provider.dart' show applyTailnetProxyToDownloader;
 import 'package:immich_mobile/services/api.service.dart';
 import 'package:immich_mobile/utils/image_url_builder.dart';
 import 'package:logging/logging.dart';
@@ -180,6 +182,7 @@ class AssetMediaRepository {
       updates: Updates.statusAndProgress,
     );
     final downloader = FileDownloader();
+    await applyTailnetProxyToDownloader(TailnetApi());
     final statusUpdate = await downloader.download(
       task,
       onProgress: (value) {

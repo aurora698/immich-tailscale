@@ -72,11 +72,27 @@ final tailnetActionsProvider = Provider<TailnetActions>((ref) => TailnetActions(
 /// proxy selector, so they need the proxy set explicitly. Credentials are not
 /// part of the config: the JVM-wide authenticator answers the proxy's 407.
 Future<void> applyTailnetProxyToDownloader(TailnetApi api) async {
-  final enabled = await api.isEnabled();
-  final port = await api.proxyPort();
-  if (!enabled || port <= 0) {
+  var enabled = await api.isEnabled();
+  if (!enabled) {
     await FileDownloader().configure(globalConfig: [(Config.proxy, false)]);
     return;
   }
-  await FileDownloader().configure(globalConfig: [(Config.proxy, ('127.0.0.1', port))]);
+
+  // On cold start TailnetManager.start() runs asynchronously on IO; wait briefly
+  // for the loopback proxy port instead of permanently disabling the proxy.
+  var port = await api.proxyPort();
+  const maxAttempts = 50; // up to ~10s
+  for (var attempt = 0; attempt < maxAttempts && enabled && port <= 0; attempt++) {
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    enabled = await api.isEnabled();
+    if (!enabled) {
+      await FileDownloader().configure(globalConfig: [(Config.proxy, false)]);
+      return;
+    }
+    port = await api.proxyPort();
+  }
+
+  if (port > 0) {
+    await FileDownloader().configure(globalConfig: [(Config.proxy, ('127.0.0.1', port))]);
+  }
 }
