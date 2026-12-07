@@ -36,7 +36,9 @@ permissions:
   actions: read
 
 concurrency:
-  group: tailnet-apk-${{ github.ref }}
+  # Keyed by mode as well: a debug and a release build of the same ref must be
+  # able to run side by side instead of cancelling each other.
+  group: tailnet-apk-${{ github.ref }}-${{ inputs.mode || (github.ref_name == 'release' && 'release' || 'debug') }}
   cancel-in-progress: true
 
 env:
