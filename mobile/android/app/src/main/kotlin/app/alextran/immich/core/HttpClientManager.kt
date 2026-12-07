@@ -386,16 +386,6 @@ object HttpClientManager {
 
     return OkHttpClient.Builder()
       .cookieJar(cookieJar)
-      // The embedded node takes a moment to come up when the process is
-      // recreated; wait for it instead of failing the first requests (that is
-      // what made the backup and profile icons show errors on resume).
-      .addInterceptor { chain ->
-        val request = chain.request()
-        if (TailnetProxySelector.shouldTunnel(request.url.host)) {
-          TailnetManager.awaitProxyBlocking()
-        }
-        chain.proceed(request)
-      }
       .addInterceptor {
         val request = it.request()
         val builder = request.newBuilder()

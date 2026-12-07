@@ -19,10 +19,16 @@ object TailnetProxySelector : ProxySelector() {
   private val tailnetCarrierSuffixes = listOf(".ts.net")
 
   override fun select(uri: URI): List<Proxy> {
-    val proxy = TailnetManager.proxy
-    if (!TailnetManager.enabled.value || proxy == null) return listOf(Proxy.NO_PROXY)
+    if (!TailnetManager.enabled.value) return listOf(Proxy.NO_PROXY)
     val host = uri.host ?: return listOf(Proxy.NO_PROXY)
     if (!shouldTunnel(host)) return listOf(Proxy.NO_PROXY)
+
+    // OkHttp resolves the route (and therefore calls this) only when the
+    // request actually has to leave the device, on the thread running it. That
+    // is the right place to wait for the node: a response served from the disk
+    // cache never gets here and stays instant on a cold start, while the first
+    // real requests no longer race the node as the process comes back.
+    val proxy = TailnetManager.awaitProxyBlocking() ?: return listOf(Proxy.NO_PROXY)
     return listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxy.port)))
   }
 

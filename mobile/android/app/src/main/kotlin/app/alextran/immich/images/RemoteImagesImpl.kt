@@ -16,6 +16,8 @@ import kotlinx.coroutines.*
 import okhttp3.Cache
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -30,6 +32,45 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 private const val MAX_PREALLOC_BYTES = 128 * 1024 * 1024
+
+/**
+ * How long a versioned avatar stays on disk.
+ *
+ * The avatar is the first thing the home screen paints after a cold start, but
+ * Immich sends no Cache-Control at all for `/profile-image`, so OkHttp never
+ * stored it and every launch went back to the server — over the tailnet that is
+ * a round-trip to the embedded node, with a blank avatar until it answers. The
+ * `?d=` query is a version token the server bumps whenever the picture changes,
+ * which makes the response immutable per URL, so it can safely be pinned.
+ */
+private const val PROFILE_IMAGE_CACHE_SECONDS = 7L * 24 * 60 * 60
+
+private fun isVersionedProfileImage(url: HttpUrl): Boolean =
+  url.encodedPath.endsWith("/profile-image") && url.queryParameter("d") != null
+
+/**
+ * Runs as a network interceptor, i.e. inside OkHttp's cache: by the time the
+ * cache sees the response it already carries the seven-day lifetime and gets
+ * written to disk. Responses replayed from the cache never reach here, which
+ * is exactly what we want.
+ */
+private val profileImageCacheInterceptor = Interceptor { chain ->
+  val request = chain.request()
+  if (isVersionedProfileImage(request.url)) {
+    val response = chain.proceed(request)
+    if (response.isSuccessful) {
+      response.newBuilder()
+        .header("Cache-Control", "public, max-age=$PROFILE_IMAGE_CACHE_SECONDS, immutable")
+        .removeHeader("Pragma")
+        .removeHeader("Expires")
+        .build()
+    } else {
+      response
+    }
+  } else {
+    chain.proceed(request)
+  }
+}
 
 private class RemoteRequest(val cancellationSignal: CancellationSignal)
 
@@ -492,6 +533,7 @@ private class OkHttpImageFetcher private constructor(
 
       val client = HttpClientManager.getClient().newBuilder()
         .cache(Cache(File(dir, "thumbnails"), HttpClientManager.MEDIA_CACHE_SIZE_BYTES))
+        .addNetworkInterceptor(profileImageCacheInterceptor)
         .build()
 
       return OkHttpImageFetcher(client)
