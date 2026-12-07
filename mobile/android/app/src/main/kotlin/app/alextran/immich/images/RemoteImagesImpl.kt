@@ -578,7 +578,7 @@ private object ThumbnailCacheStore {
   @Volatile private var cache: Cache? = null
 
   fun get(cacheDir: File): Cache = cache ?: synchronized(this) {
-    cache ?: Cache(File(cacheDir, "okhttp", "thumbnails"), HttpClientManager.MEDIA_CACHE_SIZE_BYTES)
+    cache ?: Cache(File(File(cacheDir, "okhttp"), "thumbnails"), HttpClientManager.MEDIA_CACHE_SIZE_BYTES)
       .also { cache = it }
   }
 }
