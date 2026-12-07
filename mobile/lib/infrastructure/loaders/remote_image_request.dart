@@ -47,12 +47,22 @@ class RemoteImageRequest extends ImageRequest {
   }
 
   /// The avatar is the one image on the first frame, so record whether it came
-  /// from the disk cache or the network; it shows up under Settings > Logs.
+  /// from the disk cache or the network and where the time went; it shows up
+  /// under Settings > Logs.
   void _logIfProfileImage(Map<String, int>? info, Stopwatch stopwatch) {
     if (!uri.contains('/profile-image')) {
       return;
     }
-    _log.info('avatar: ${info?["cacheHit"] == 1 ? "cache hit" : "cache miss"}, ${stopwatch.elapsedMilliseconds} ms');
+    final cache = info?['cacheHit'] == 1 ? 'cache hit' : 'cache miss';
+    final total = stopwatch.elapsedMilliseconds;
+    final fetch = info?['fetchMs'];
+    if (fetch == null) {
+      _log.info('avatar: $cache, $total ms');
+      return;
+    }
+    _log.info(
+      'avatar: $cache, $total ms (fetch $fetch, decode-wait ${info?['decodeWaitMs']}, decode ${info?['decodeMs']})',
+    );
   }
 
   // Android falls back to encoded data if native decoding fails, and JPEG XL and AVIF the OS can't read arrive decoded
