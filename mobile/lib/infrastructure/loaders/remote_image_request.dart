@@ -14,6 +14,7 @@ class RemoteImageRequest extends ImageRequest {
       return null;
     }
 
+    final stopwatch = Stopwatch()..start();
     final info = await remoteImageApi.requestImage(
       uri,
       requestId: requestId,
@@ -21,6 +22,7 @@ class RemoteImageRequest extends ImageRequest {
       width: decodeSize?.width.ceil(),
       height: decodeSize?.height.ceil(),
     );
+    _logIfProfileImage(info, stopwatch);
     final frame = await _firstFrame(await _codecFromResponse(info, decodeSize: decodeSize));
     return frame == null ? null : ImageInfo(image: frame.image, scale: scale);
   }
@@ -39,13 +41,18 @@ class RemoteImageRequest extends ImageRequest {
       width: null,
       height: null,
     );
-    // The avatar is the one image on the first frame, so record whether it came
-    // from the disk cache or the network; it shows up under Settings > Logs.
-    if (uri.contains('/profile-image')) {
-      _log.info('avatar: ${info?["cacheHit"] == 1 ? "cache hit" : "cache miss"}, ${stopwatch.elapsedMilliseconds} ms');
-    }
+    _logIfProfileImage(info, stopwatch);
     final result = await _codecFromResponse(info);
     return result?.$1;
+  }
+
+  /// The avatar is the one image on the first frame, so record whether it came
+  /// from the disk cache or the network; it shows up under Settings > Logs.
+  void _logIfProfileImage(Map<String, int>? info, Stopwatch stopwatch) {
+    if (!uri.contains('/profile-image')) {
+      return;
+    }
+    _log.info('avatar: ${info?["cacheHit"] == 1 ? "cache hit" : "cache miss"}, ${stopwatch.elapsedMilliseconds} ms');
   }
 
   // Android falls back to encoded data if native decoding fails, and JPEG XL and AVIF the OS can't read arrive decoded

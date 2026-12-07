@@ -235,7 +235,7 @@ class RemoteImagesImpl(context: Context) : RemoteImageApi {
               // res's malloc, and Dart frees the buffer itself when it sees the cancel.
               res != null -> {
                 buffer.free()
-                callback(Result.success(res))
+                callback(Result.success(res + mapOf("cacheHit" to if (cacheHit) 1L else 0L)))
               }
               signal.isCanceled -> {
                 buffer.free()
