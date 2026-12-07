@@ -228,7 +228,7 @@ class _PlacesCollectionCard extends ConsumerWidget {
         final size = context.width * widthFactor - 20.0;
 
         return GestureDetector(
-          onTap: () => context.pushRoute(PlaceRoute(currentLocation: center)),
+          onTap: () => context.pushRoute(PlaceRoute(currentLocation: null)),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
