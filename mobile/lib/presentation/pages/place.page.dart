@@ -7,6 +7,7 @@ import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/pages/common/large_leading_tile.dart';
 import 'package:immich_mobile/presentation/widgets/images/thumbnail.widget.dart';
 import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/map.provider.dart';
 import 'package:immich_mobile/routing/router.dart';
 import 'package:immich_mobile/widgets/common/search_field.dart';
 import 'package:immich_mobile/widgets/map/map_thumbnail.dart';
@@ -78,14 +79,16 @@ class _PlaceSliverAppBar extends HookWidget {
   }
 }
 
-class _Map extends StatelessWidget {
+class _Map extends ConsumerWidget {
   const _Map({required this.search, this.currentLocation});
 
   final ValueNotifier<String?> search;
   final LatLng? currentLocation;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final center = currentLocation ?? ref.watch(defaultMapCenterProvider).valueOrNull ?? defaultXianLocation;
+
     return search.value == null
         ? SliverPadding(
             padding: const EdgeInsets.all(16.0),
@@ -96,7 +99,7 @@ class _Map extends StatelessWidget {
                 child: MapThumbnail(
                   onTap: (_, _) => context.pushRoute(MapRoute(initialLocation: currentLocation)),
                   zoom: 8,
-                  centre: currentLocation ?? const LatLng(21.44950, -157.91959),
+                  centre: center,
                   showAttribution: false,
                   themeMode: context.isDarkTheme ? ThemeMode.dark : ThemeMode.light,
                 ),

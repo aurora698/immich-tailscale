@@ -66,6 +66,13 @@ class MapThumbnail extends HookWidget {
       styleLoaded.value = true;
     }
 
+    useEffect(() {
+      if (styleLoaded.value && controller.value != null) {
+        controller.value?.moveCamera(CameraUpdate.newLatLng(centre));
+      }
+      return null;
+    }, [centre, styleLoaded.value]);
+
     return MapThemeOverride(
       themeMode: themeMode,
       mapBuilder: (style) => AnimatedContainer(
