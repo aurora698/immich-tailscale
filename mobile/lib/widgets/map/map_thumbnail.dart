@@ -91,6 +91,8 @@ class MapThumbnail extends HookWidget {
             children: [
               style.widgetWhen(
                 onData: (style) => MapLibreMap(
+                  // The style URL is only read when the native map is created.
+                  key: ValueKey(style),
                   initialCameraPosition: CameraPosition(target: centre, zoom: zoom),
                   styleString: style,
                   onMapCreated: onMapCreated,

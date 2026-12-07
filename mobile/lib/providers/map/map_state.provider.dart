@@ -11,10 +11,16 @@ final mapStateNotifierProvider = NotifierProvider<MapStateNotifier, MapState>(Ma
 class MapStateNotifier extends Notifier<MapState> {
   @override
   MapState build() {
-    final mapConfig = ref.read(appConfigProvider.select((config) => config.map));
-
-    final lightStyleUrl = ref.read(serverInfoProvider).serverConfig.mapLightStyleUrl;
-    final darkStyleUrl = ref.read(serverInfoProvider).serverConfig.mapDarkStyleUrl;
+    // Both inputs arrive late: a filter/theme change is persisted before it is
+    // observed back from the settings store, and the ServerConfig (or its
+    // cached copy) only shows up after the first round-trip. Watch them so a
+    // late value still reaches the map instead of being frozen at first build.
+    final mapConfig = ref.watch(appConfigProvider.select((config) => config.map));
+    final (lightStyleUrl, darkStyleUrl) = ref.watch(
+      serverInfoProvider.select(
+        (info) => (info.serverConfig.mapLightStyleUrl, info.serverConfig.mapDarkStyleUrl),
+      ),
+    );
 
     return MapState(
       themeMode: mapConfig.themeMode,

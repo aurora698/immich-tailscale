@@ -60,6 +60,15 @@ class _MapViewState extends ConsumerState<MapView> {
   MapAttribution? _attribution;
   bool _hasAutoCentered = false;
 
+  /// The native map a style load has already been handled for. The callback can
+  /// fire more than once per map (and a style change builds a brand new one),
+  /// while adding the source twice throws.
+  MapLibreMapController? _preparedController;
+
+  /// Last settled camera. A style change recreates the native map, which would
+  /// otherwise jump back to `initialCameraPosition`.
+  CameraPosition? _lastCamera;
+
   static const _defaultMapZoom = 10.0;
 
   @override
@@ -87,6 +96,13 @@ class _MapViewState extends ConsumerState<MapView> {
     if (controller == null) {
       return;
     }
+
+    // Fires again for the same map after some style operations; the source and
+    // listeners below must be added exactly once per native map.
+    if (identical(controller, _preparedController)) {
+      return;
+    }
+    _preparedController = controller;
 
     // Start the fetch as soon as possible
     final attributionLoaded = MapUtils.getAttribution(controller);
@@ -120,7 +136,13 @@ class _MapViewState extends ConsumerState<MapView> {
       );
     }
 
-    if (widget.initialLocation == null && !_hasAutoCentered) {
+    // A style change replaces the native map, and with it the camera. Put the
+    // user back where they were instead of at the initial position; only the
+    // very first map has no previous camera to restore.
+    final lastCamera = _lastCamera;
+    if (lastCamera != null) {
+      await controller.moveCamera(CameraUpdate.newCameraPosition(lastCamera));
+    } else if (widget.initialLocation == null && !_hasAutoCentered) {
       _hasAutoCentered = true;
       await _centerOnDensestPhotos(controller);
     }
@@ -168,7 +190,15 @@ class _MapViewState extends ConsumerState<MapView> {
       return;
     }
 
-    final bounds = await controller.getVisibleRegion();
+    final LatLngBounds bounds;
+    try {
+      bounds = await controller.getVisibleRegion();
+    } catch (_) {
+      // The native map is recreated (new key) when the server switches the
+      // style URL, so a pending callback can land on the old, disposed controller.
+      return;
+    }
+    unawaited(_rememberCamera(controller));
     unawaited(
       _reloadMutex.run(() async {
         if (mounted && (ref.read(mapStateProvider.notifier).setBounds(bounds) || forceReload)) {
@@ -179,13 +209,28 @@ class _MapViewState extends ConsumerState<MapView> {
     );
   }
 
+  Future<void> _rememberCamera(MapLibreMapController controller) async {
+    try {
+      // queryCameraPosition() asks the platform; the controller's cameraPosition
+      // getter only follows the camera when trackCameraPosition is on.
+      _lastCamera = await controller.queryCameraPosition() ?? _lastCamera;
+    } catch (_) {
+      // Disposed mid-flight: the previous value is still the best guess.
+    }
+  }
+
   Future<void> reloadMarkers(Map<String, dynamic> markers) async {
     final controller = mapController;
     if (controller == null || !mounted) {
       return;
     }
 
-    await controller.setGeoJsonSource(MapUtils.defaultSourceId, markers);
+    try {
+      await controller.setGeoJsonSource(MapUtils.defaultSourceId, markers);
+    } catch (_) {
+      // The map may have been recreated between the query and this call, before
+      // its style finished loading. onMapReady re-runs the marker load anyway.
+    }
   }
 
   Future<void> onZoomToLocation() async {
@@ -247,6 +292,9 @@ class _Map extends StatelessWidget {
     return MapThemeOverride(
       mapBuilder: (style) => style.widgetWhen(
         onData: (style) => MapLibreMap(
+          // maplibre_gl only reads styleString on creation, so a new style URL
+          // needs a new widget (and a new native map) rather than a rebuild.
+          key: ValueKey(style),
           initialCameraPosition: initialLocation == null
               ? const CameraPosition(target: defaultXianLocation, zoom: _MapViewState._defaultMapZoom)
               : CameraPosition(target: initialLocation, zoom: MapUtils.mapZoomToAssetLevel),

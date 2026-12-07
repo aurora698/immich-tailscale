@@ -19,6 +19,12 @@ enum StoreKey<T> {
   // Read-only Mode settings
   readonlyModeEnabled<bool>._(138),
 
+  // Last ServerConfig / ServerFeatures seen, keyed by server URL (JSON objects).
+  // Read before the first network round-trip so a cold start already knows the
+  // map style URLs and the feature flags of the server it is talking to.
+  serverConfigCache<String>._(1140),
+  serverFeaturesCache<String>._(1141),
+
   syncMigrationStatus<String>._(1013),
 
   // Legacy keys that have been migrated to the new metadata store

@@ -66,6 +66,8 @@ class MapLocationPickerPage extends HookWidget {
                 borderRadius: BorderRadius.only(bottomLeft: Radius.circular(40), bottomRight: Radius.circular(40)),
               ),
               child: MapLibreMap(
+                // A style change has to rebuild the native map, not reuse it.
+                key: ValueKey(style),
                 initialCameraPosition: CameraPosition(
                   target: initialLatLng,
                   zoom: (initialLatLng.latitude == 0 && initialLatLng.longitude == 0) ? 1 : 12,
