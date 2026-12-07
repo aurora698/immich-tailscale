@@ -8,10 +8,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
+import 'package:logging/logging.dart';
 
 part 'local_image_request.dart';
 part 'remote_image_request.dart';
 part 'thumbhash_image_request.dart';
+
+final Logger _log = Logger('RemoteImage');
 
 abstract class ImageRequest {
   static int _nextRequestId = 0;

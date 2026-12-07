@@ -31,6 +31,7 @@ class RemoteImageRequest extends ImageRequest {
       return null;
     }
 
+    final stopwatch = Stopwatch()..start();
     final info = await remoteImageApi.requestImage(
       uri,
       requestId: requestId,
@@ -38,6 +39,11 @@ class RemoteImageRequest extends ImageRequest {
       width: null,
       height: null,
     );
+    // The avatar is the one image on the first frame, so record whether it came
+    // from the disk cache or the network; it shows up under Settings > Logs.
+    if (uri.contains('/profile-image')) {
+      _log.info('avatar: ${info?["cacheHit"] == 1 ? "cache hit" : "cache miss"}, ${stopwatch.elapsedMilliseconds} ms');
+    }
     final result = await _codecFromResponse(info);
     return result?.$1;
   }

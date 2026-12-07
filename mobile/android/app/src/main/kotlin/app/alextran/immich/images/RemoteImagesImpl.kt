@@ -5,6 +5,7 @@ import android.graphics.ImageDecoder
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
+import android.util.Log
 import android.util.Size
 import androidx.exifinterface.media.ExifInterface
 import app.alextran.immich.INITIAL_BUFFER_SIZE
@@ -47,6 +48,14 @@ private const val PROFILE_IMAGE_CACHE_SECONDS = 7L * 24 * 60 * 60
 
 private fun isVersionedProfileImage(url: HttpUrl): Boolean =
   url.encodedPath.endsWith("/profile-image") && url.queryParameter("d") != null
+
+/**
+ * Whether the last fetch of a profile image URL was replayed from the disk
+ * cache, keyed by URL. It is recorded by [OkHttpImageFetcher] right before it
+ * hands the bytes back and consumed once by [RemoteImagesImpl.requestImage],
+ * which forwards it to Dart so it shows up in the in-app log page.
+ */
+private val profileImageCacheHits = ConcurrentHashMap<String, Boolean>()
 
 /**
  * Runs as a network interceptor, i.e. inside OkHttp's cache: by the time the
@@ -161,6 +170,7 @@ class RemoteImagesImpl(context: Context) : RemoteImageApi {
       url,
       signal,
       onSuccess = { buffer, contentType ->
+        val cacheHit = profileImageCacheHits.remove(url) == true
         if (signal.isCanceled) {
           requestMap.remove(requestId)
           buffer.free()
@@ -235,7 +245,8 @@ class RemoteImagesImpl(context: Context) : RemoteImageApi {
                 Result.success(
                   mapOf(
                     "pointer" to buffer.pointer,
-                    "length" to buffer.offset.toLong()
+                    "length" to buffer.offset.toLong(),
+                    "cacheHit" to if (cacheHit) 1L else 0L
                   )
                 )
               )
@@ -249,7 +260,8 @@ class RemoteImagesImpl(context: Context) : RemoteImageApi {
           Result.success(
             mapOf(
               "pointer" to buffer.pointer,
-              "length" to buffer.offset.toLong()
+              "length" to buffer.offset.toLong(),
+              "cacheHit" to if (cacheHit) 1L else 0L
             )
           )
         )
@@ -574,6 +586,12 @@ private class OkHttpImageFetcher private constructor(
       }
 
       override fun onResponse(call: Call, response: Response) {
+        if (isVersionedProfileImage(response.request.url)) {
+          // A replayed response carries cacheResponse; a network response does not.
+          val fromCache = response.cacheResponse != null
+          profileImageCacheHits[call.request().url.toString()] = fromCache
+          Log.i("ImmichImages", "profile-image ${if (fromCache) "hit" else "miss"} code=${response.code}")
+        }
         response.use {
           if (!response.isSuccessful) {
             return onFailure(IOException("HTTP ${response.code}: ${response.message}")).also { onComplete() }
