@@ -61,7 +61,8 @@ class RemoteImageRequest extends ImageRequest {
       return;
     }
     _log.info(
-      'avatar: $cache, $total ms (fetch $fetch, decode-wait ${info?['decodeWaitMs']}, decode ${info?['decodeMs']})',
+      'avatar: $cache, $total ms (fetch $fetch [lock ${info?['lockMs']}, hdr ${info?['headersMs']}, '
+      'body ${info?['bodyMs']}], decode-wait ${info?['decodeWaitMs']}, decode ${info?['decodeMs']})',
     );
   }
 
