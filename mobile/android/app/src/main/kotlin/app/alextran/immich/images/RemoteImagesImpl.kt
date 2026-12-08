@@ -5,8 +5,6 @@ import android.graphics.ImageDecoder
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
-import android.os.SystemClock
-import android.util.Log
 import android.util.Size
 import androidx.exifinterface.media.ExifInterface
 import app.alextran.immich.INITIAL_BUFFER_SIZE
@@ -18,7 +16,6 @@ import kotlinx.coroutines.*
 import okhttp3.Cache
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -50,6 +47,9 @@ private const val PROFILE_IMAGE_CACHE_SECONDS = 7L * 24 * 60 * 60
 
 private fun isVersionedProfileImage(url: HttpUrl): Boolean =
   url.encodedPath.endsWith("/profile-image") && url.queryParameter("d") != null
+
+// The avatar is one small image; 64 MiB holds every version of it many times over.
+private const val AVATAR_CACHE_SIZE_BYTES = 64L * 1024 * 1024
 
 /**
  * Whether the last fetch of a profile image URL was replayed from the disk
@@ -84,46 +84,6 @@ private val profileImageCacheInterceptor = Interceptor { chain ->
 }
 
 private class RemoteRequest(val cancellationSignal: CancellationSignal)
-
-/**
- * Splits the wall time of one request into the stages that can stall it, so the avatar timing in
- * the in-app log says where the seconds went: waiting for the fetcher (manager lock, first cache
- * open), OkHttp itself (dispatcher, cache lookup, headers), reading the body, waiting for a
- * decode thread, and decoding.
- */
-private fun timings(
-  startedAt: Long,
-  fetchedAt: Long,
-  dequeuedAt: Long,
-  doneAt: Long,
-  cacheHit: Boolean,
-  timeline: LongArray?,
-): Map<String, Long> {
-  val base = mapOf(
-    "cacheHit" to if (cacheHit) 1L else 0L,
-    "fetchMs" to fetchedAt - startedAt,
-    "decodeWaitMs" to dequeuedAt - fetchedAt,
-    "decodeMs" to doneAt - dequeuedAt,
-  )
-  if (timeline == null || timeline.size < 3) {
-    return base
-  }
-  return base + mapOf(
-    "lockMs" to timeline[0] - startedAt,
-    "headersMs" to timeline[1] - timeline[0],
-    "bodyMs" to timeline[2] - timeline[1],
-  )
-}
-
-/**
- * Stage timestamps of the last fetch of a URL, `[enqueuedAt, headersAt, bodyDoneAt]`. Written by
- * [OkHttpImageFetcher] and consumed once by [RemoteImagesImpl.requestImage]; only the avatar is
- * logged, so a plain map is enough.
- */
-private val fetchTimeline = ConcurrentHashMap<String, LongArray>()
-
-// Cheaper than parsing every URL: only the avatar needs the fast path.
-private fun isProfileImageUrl(url: String) = url.contains("/profile-image")
 
 // The full mimeTypes.raw set the server can serve (short + vendor forms).
 private val RAW_MIME_TYPES = setOf(
@@ -195,10 +155,6 @@ class RemoteImagesImpl(context: Context) : RemoteImageApi {
     // Shared, process-lifetime pool: RemoteImagesImpl is re-created per FlutterEngine, so a
     // per-instance pool would leak threads across engine restarts.
     private val decodeExecutor = Executors.newFixedThreadPool(2)
-
-    // The avatar gets its own thread: on a cold start the two decode threads are already busy
-    // with the first screen of thumbnails, so a shared pool would queue the avatar behind them.
-    private val avatarDecodeExecutor = Executors.newSingleThreadExecutor()
   }
 
   override fun requestImage(
@@ -211,15 +167,11 @@ class RemoteImagesImpl(context: Context) : RemoteImageApi {
   ) {
     val signal = CancellationSignal()
     requestMap[requestId] = RemoteRequest(signal)
-    val startedAt = SystemClock.elapsedRealtime()
-    val decodePool = if (isProfileImageUrl(url)) avatarDecodeExecutor else decodeExecutor
 
     ImageFetcherManager.fetch(
       url,
       signal,
       onSuccess = { buffer, contentType ->
-        val fetchedAt = SystemClock.elapsedRealtime()
-        val timeline = fetchTimeline.remove(url)
         val cacheHit = profileImageCacheHits.remove(url) == true
         if (signal.isCanceled) {
           requestMap.remove(requestId)
@@ -231,15 +183,13 @@ class RemoteImagesImpl(context: Context) : RemoteImageApi {
         // encoded requests too.
         val mime = mimeType(contentType)
         if (mime == "image/jxl" || (mime == "image/avif" && Build.VERSION.SDK_INT < Build.VERSION_CODES.S)) {
-          decodePool.execute {
-            val dequeuedAt = SystemClock.elapsedRealtime()
+          decodeExecutor.execute {
             val res = decodeInCore(buffer, width, height, signal)
-            val doneAt = SystemClock.elapsedRealtime()
             buffer.free()
             requestMap.remove(requestId)
             callback(
               when {
-                res != null -> Result.success(res + timings(startedAt, fetchedAt, dequeuedAt, doneAt, cacheHit, timeline))
+                res != null -> Result.success(res)
                 signal.isCanceled -> CANCELLED
                 else -> Result.failure(IOException("Failed to decode $mime"))
               }
@@ -254,8 +204,7 @@ class RemoteImagesImpl(context: Context) : RemoteImageApi {
         // decode failure (including OOM on huge originals), hand Flutter the encoded bytes as
         // before.
         if (!preferEncoded && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-          decodePool.execute {
-            val dequeuedAt = SystemClock.elapsedRealtime()
+          decodeExecutor.execute {
             // The core decodes AVIF faster than Android, which still gets what the core can't, like grids.
             val fromCore = if (mime == "image/avif") decodeInCore(buffer, width, height, signal) else null
             val res = fromCore ?: if (signal.isCanceled) null else try {
@@ -282,14 +231,13 @@ class RemoteImagesImpl(context: Context) : RemoteImageApi {
             } catch (_: Throwable) {
               null
             }
-            val doneAt = SystemClock.elapsedRealtime()
             requestMap.remove(requestId)
             when {
               // Deliver even if the request was cancelled meanwhile: re-checking here would orphan
               // res's malloc, and Dart frees the buffer itself when it sees the cancel.
               res != null -> {
                 buffer.free()
-                callback(Result.success(res + timings(startedAt, fetchedAt, dequeuedAt, doneAt, cacheHit, timeline)))
+                callback(Result.success(res + mapOf("cacheHit" to if (cacheHit) 1L else 0L)))
               }
               signal.isCanceled -> {
                 buffer.free()
@@ -300,7 +248,8 @@ class RemoteImagesImpl(context: Context) : RemoteImageApi {
                   mapOf(
                     "pointer" to buffer.pointer,
                     "length" to buffer.offset.toLong(),
-                  ) + timings(startedAt, fetchedAt, dequeuedAt, doneAt, cacheHit, timeline)
+                    "cacheHit" to if (cacheHit) 1L else 0L
+                  )
                 )
               )
             }
@@ -314,7 +263,8 @@ class RemoteImagesImpl(context: Context) : RemoteImageApi {
             mapOf(
               "pointer" to buffer.pointer,
               "length" to buffer.offset.toLong(),
-            ) + timings(startedAt, fetchedAt, fetchedAt, fetchedAt, cacheHit, timeline)
+              "cacheHit" to if (cacheHit) 1L else 0L
+            )
           )
         )
       },
@@ -584,41 +534,6 @@ private class CronetImageFetcher : ImageFetcher {
 
 }
 
-/**
- * Disk caches are per process and shared by every fetcher generation.
- *
- * A fetcher is rebuilt whenever the media transport flips between Cronet and OkHttp, and it used
- * to build a fresh [Cache] on the same directory each time. DiskLruCache locks its journal, and
- * re-opening it means re-reading (and possibly rebuilding) the journal over a gigabyte directory.
- * Closing the old one on drain would also pull the directory out from under the replacement.
- *
- * The avatar gets a cache of its own. DiskLruCache serialises everything behind one lock, and on a
- * cold start the first screen of thumbnails writes into the 1 GiB cache continuously - every
- * completeEdit can trim the cache, deleting files and rewriting the journal while holding that
- * lock. A cache-served avatar then waits seconds for a lookup that should take microseconds.
- */
-private object ImageCacheStore {
-  private const val AVATAR_CACHE_BYTES = 64L * 1024 * 1024
-
-  @Volatile private var thumbnails: Cache? = null
-  @Volatile private var avatars: Cache? = null
-
-  fun thumbnails(cacheDir: File): Cache = thumbnails ?: synchronized(this) {
-    thumbnails ?: Cache(File(File(cacheDir, "okhttp"), "thumbnails"), HttpClientManager.MEDIA_CACHE_SIZE_BYTES)
-      .also { thumbnails = it }
-  }
-
-  fun avatars(cacheDir: File): Cache = avatars ?: synchronized(this) {
-    avatars ?: Cache(File(File(cacheDir, "okhttp"), "avatars"), AVATAR_CACHE_BYTES).also { avatars = it }
-  }
-}
-
-/**
- * How many calls the avatar's private dispatcher runs at once. It only ever carries one or two
- * requests, so the point is isolation, not throughput.
- */
-private const val AVATAR_MAX_REQUESTS = 4
-
 private class OkHttpImageFetcher private constructor(
   private val client: OkHttpClient,
   private val avatarClient: OkHttpClient,
@@ -629,30 +544,24 @@ private class OkHttpImageFetcher private constructor(
 
   companion object {
     fun create(cacheDir: File): OkHttpImageFetcher {
+      val dir = File(cacheDir, "okhttp")
+
       val client = HttpClientManager.getClient().newBuilder()
-        .cache(ImageCacheStore.thumbnails(cacheDir))
+        .cache(Cache(File(dir, "thumbnails"), HttpClientManager.MEDIA_CACHE_SIZE_BYTES))
         .addNetworkInterceptor(profileImageCacheInterceptor)
         .build()
 
-      // Same connection pool, but its own dispatcher and its own cache: the timeline's burst of
-      // thumbnails can neither queue the avatar nor hold the disk cache lock it needs.
+      // A cache of its own. DiskLruCache serialises every operation behind one lock, and on a cold
+      // start the first screen of thumbnails streams into the gigabyte cache above - each
+      // completeEdit can trim it, deleting files and rewriting the journal while holding the lock.
+      // Sharing that lock made the (already cached) avatar wait seconds for a lookup that should
+      // take microseconds.
       val avatarClient = client.newBuilder()
-        .cache(ImageCacheStore.avatars(cacheDir))
-        .dispatcher(Dispatcher().apply {
-          maxRequests = AVATAR_MAX_REQUESTS
-          maxRequestsPerHost = AVATAR_MAX_REQUESTS
-        })
+        .cache(Cache(File(dir, "avatars"), AVATAR_CACHE_SIZE_BYTES))
         .build()
 
       return OkHttpImageFetcher(client, avatarClient)
     }
-  }
-
-  private fun shutdown() {
-    // The cache is shared with the next generation, so it stays open; only this generation's
-    // threads go away. Idle connections expire on their own keep-alive.
-    client.dispatcher.executorService.shutdown()
-    avatarClient.dispatcher.executorService.shutdown()
   }
 
   private fun onComplete() {
@@ -661,7 +570,8 @@ private class OkHttpImageFetcher private constructor(
       draining && activeCount == 0
     }
     if (shouldClose) {
-      shutdown()
+      client.cache?.close()
+      avatarClient.cache?.close()
     }
   }
 
@@ -678,26 +588,22 @@ private class OkHttpImageFetcher private constructor(
       activeCount++
     }
 
-    val request = Request.Builder().url(url).build()
-    // The avatar rides a dispatcher of its own so the first screen of thumbnails cannot queue it.
+    val requestBuilder = Request.Builder().url(url)
+    val request = requestBuilder.build()
     val call = (if (isVersionedProfileImage(request.url)) avatarClient else client).newCall(request)
-    val enqueuedAt = SystemClock.elapsedRealtime()
     signal.setOnCancelListener(call::cancel)
 
     call.enqueue(object : Callback {
       override fun onFailure(call: Call, e: IOException) {
-        fetchTimeline.remove(url)
         onFailure(e)
         onComplete()
       }
 
       override fun onResponse(call: Call, response: Response) {
-        val headersAt = SystemClock.elapsedRealtime()
         if (isVersionedProfileImage(response.request.url)) {
           // A replayed response carries cacheResponse; a network response does not.
           val fromCache = response.cacheResponse != null
           profileImageCacheHits[call.request().url.toString()] = fromCache
-          Log.i("ImmichImages", "profile-image ${if (fromCache) "hit" else "miss"} code=${response.code}")
         }
         response.use {
           if (!response.isSuccessful) {
@@ -732,10 +638,8 @@ private class OkHttpImageFetcher private constructor(
                   buffer.ensureHeadroom()
                 }
               }
-              fetchTimeline[url] = longArrayOf(enqueuedAt, headersAt, SystemClock.elapsedRealtime())
               onSuccess(buffer, response.header("Content-Type"))
             } catch (e: Exception) {
-              fetchTimeline.remove(url)
               buffer.free()
               onFailure(e)
             }
@@ -753,17 +657,15 @@ private class OkHttpImageFetcher private constructor(
       activeCount == 0
     }
     if (shouldClose) {
-      shutdown()
+      client.cache?.close()
+      avatarClient.cache?.close()
     }
   }
 
   override fun clearCache(onCleared: (Result<Long>) -> Unit) {
     try {
-      val thumbnails = client.cache!!
-      val avatars = avatarClient.cache
-      val size = thumbnails.size() + (avatars?.size() ?: 0)
-      thumbnails.evictAll()
-      avatars?.evictAll()
+      val size = client.cache!!.size()
+      client.cache!!.evictAll()
       onCleared(Result.success(size))
     } catch (e: Exception) {
       onCleared(Result.failure(e))
