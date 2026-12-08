@@ -602,8 +602,8 @@ private class OkHttpImageFetcher private constructor(
       override fun onResponse(call: Call, response: Response) {
         if (isVersionedProfileImage(response.request.url)) {
           // A replayed response carries cacheResponse; a network response does not.
-          val fromCache = response.cacheResponse != null
-          profileImageCacheHits[call.request().url.toString()] = fromCache
+          // Keyed by the caller's string so it matches the lookup in requestImage.
+          profileImageCacheHits[url] = response.cacheResponse != null
         }
         response.use {
           if (!response.isSuccessful) {
@@ -664,8 +664,12 @@ private class OkHttpImageFetcher private constructor(
 
   override fun clearCache(onCleared: (Result<Long>) -> Unit) {
     try {
-      val size = client.cache!!.size()
-      client.cache!!.evictAll()
+      val thumbnails = client.cache!!
+      // The avatar has a cache of its own, so "clear cache" has to clear that too.
+      val avatars = avatarClient.cache
+      val size = thumbnails.size() + (avatars?.size() ?: 0)
+      thumbnails.evictAll()
+      avatars?.evictAll()
       onCleared(Result.success(size))
     } catch (e: Exception) {
       onCleared(Result.failure(e))
